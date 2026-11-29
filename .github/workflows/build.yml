@@ -7,13 +7,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -24,7 +27,29 @@ jobs:
           gradle-version: 8.7
 
       - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+        shell: bash          # bash with pipefail, so a failing build fails the step even through tee
+        run: gradle assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+
+      # On failure: put the actual compiler errors on the run's Summary page (no need to open the long log)
+      - name: Show errors in the job summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "### Kotlin / Gradle errors"
+            echo '```'
+            (grep -E '^e: ' build.log | sed -E 's#file:///home/runner/work/[^/]+/[^/]+/##' | head -80) || true
+            echo '--- Gradle message ---'
+            (grep -A12 'What went wrong' build.log | head -30) || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log (failed build)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk ModbusPoll-debug.apk
@@ -42,6 +67,3 @@ jobs:
           files: ModbusPoll-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-permissions:
-  contents: write
