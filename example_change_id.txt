@@ -1,0 +1,10 @@
+# Simple line-based DSL (ScriptRunner.kt) - change slave ID 1 -> 7 and verify
+unit 1
+retries 2
+write h:100 = 7         # ID register (use the address from your device datasheet)
+write h:101 = 19200     # e.g. another setting
+delay 500
+unit 7
+expect h:100 = 7
+read h:101
+log Done
