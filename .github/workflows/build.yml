@@ -22,7 +22,7 @@ jobs:
           java-version: 17
 
       # Gradle itself is installed here, so no gradlew / wrapper jar is needed in the repo
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: 8.7
 
@@ -46,7 +46,7 @@ jobs:
 
       - name: Upload build log (failed build)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: build.log
@@ -54,7 +54,7 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk ModbusPoll-debug.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ModbusPoll-debug-apk
           path: ModbusPoll-debug.apk
@@ -62,7 +62,7 @@ jobs:
       # On tags like v0.1 → attach the APK to a GitHub Release
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: ModbusPoll-debug.apk
         env:

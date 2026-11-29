@@ -49,33 +49,37 @@ Phone ──OTG cable──> USB→RS485 adapter ──A/B──> device (A/+ , 
 Steps: **Scan USB devices → select adapter → Connect**. *Apply settings* changes the parameters while connected.
 
 ## 5. Poll tab
-Equivalent of a Modbus Poll window.
+Equivalent of Modbus Poll windows, but any number of them on **one bus**: each *poll* has its own slave ID, function, address range, scan time, data type and byte order. Typical uses: several slave IDs on the same RS-485 line, or several address ranges (e.g. float values and a status register) of one device.
+
+- Chips at the top select the poll (`▶` = running, `⚠` = last request failed). **+ Add poll** creates a new poll as a copy of the selected one; **Start all / Stop all** control every poll; **Delete this poll** removes one.
+- All polls share the connection: requests are sent one after another, so with many polls or short scan times the real refresh time grows (the `ms` value shows the last response time). Changes to a running poll apply after *Stop / Start*.
 
 | Field | Meaning |
 |---|---|
-| Slave ID | 1–247 (0 = broadcast, no reply) |
+| Poll name | Label shown on the chip |
+| Slave ID | 1–247 |
 | FC | 1 Coils · 2 Discrete inputs · 3 Holding registers · 4 Input registers |
 | Address / Quantity | Start address and number of **registers** (or bits) to read |
 | Scan ms | Poll period |
-| base 1 | Show/enter addresses starting at 1 (PLC style) instead of 0 |
 | Type / Order | How register values are displayed – see [data types](#83-data-types--byte-order) |
+| base 1 | Address base 1 (PLC style) instead of 0 |
 
-Press **Start**. The table shows address and value; the header shows `OK n  Err n  last response ms` and the last error.
+**Writing – two ways**
+1. **Tap a row** of a coil or holding-register poll (rows show ✎): enter the value in the poll's *Type* (e.g. `3.14` with `F32`, `0x1A2B` with `HEX`, `1` for a coil). One register → FC06, several registers → FC16 automatically.
+2. **Write panel** (bottom of the Poll tab, tap *✎ Write*): choose **slave ID, function (FC05 single coil · FC06 single register · FC15 multiple coils · FC16 multiple registers), address and value(s)**; for registers also *Type* and *Order*. Several values separated by comma or space (`10 20 30`; for coils `1 0 1 1`; the text type takes the whole text). **Fill from selected poll** copies slave ID, address, type and order from the current poll. The result (`✓ FC16 2 registers from 100 (slave 3)` or `✗ timeout: …`) is shown under the button. Slave ID 0 sends a broadcast.
 
-**Writing:** tap a row (FC1 → coil, FC3 → holding register). Enter the value in the selected *Type* (e.g. `3.14` with type `F32`, `0x1A2B` with `HEX`, `1` for a coil). One register → FC06, several registers (floats, longs, strings) → FC16 automatically.
-
-> Example: read two float32 values starting at address 0 → FC `3`, Address `0`, Quantity `4`, Type `F32`, Order `ABCD` (or whichever your device uses).
+> Example: read two float32 values from slave 1 → FC `3`, Address `0`, Quantity `4`, Type `F32`, Order `CDAB`. Add a second poll for slave 2 (`+ Add poll`, change *Slave ID*) and start both with **Start all**.
 
 ## 6. Traffic tab
 Every frame sent (**TX**) and received (**RX**) in hex with millisecond timestamps. *Pause*, *Clear*, *Copy* (to clipboard). Useful for comparing with the device manual.
 
 ## 7. Workspaces (two separate files)
-**Connect/Poll workspace** (Connect tab → *Save workspace… / Load workspace…*) stores the connection settings and the Poll page (slave, FC, address, quantity, scan time, type, order). File: `*.mbws.json`.
+**Connect/Poll workspace** (Connect tab → *Save workspace… / Load workspace…*) stores the connection settings **all polls** (name, slave ID, FC, address, quantity, scan time, type, order) and the Write panel form. File: `*.mbws.json`.
 
 **Lua workspace** (Script tab → *Save Lua workspace… / Load…*) stores everything about scripting: the script open in the editor, **all saved scripts** and the **remembered values of script dialogs** (`ui.form`) and the settings of the **Connection panel**. File: `*.mblua.json`. *Reset settings* forgets the remembered dialog values.
 
 The two files are independent – loading one never changes the other (a Poll workspace file cannot be loaded as a Lua workspace and vice-versa). Both are **autosaved** when you leave the app and restored on the next start. Scripts can also be saved individually (Script tab → *Save* / *Open*). Files can be stored anywhere the Android file picker allows (Downloads, Drive, Git …).
-Limitations: one Poll page at a time (multiple poll windows are not implemented yet); the USB connection itself is never restored automatically.
+The USB connection itself is never restored automatically.
 
 ---
 

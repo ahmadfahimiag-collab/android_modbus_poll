@@ -291,6 +291,10 @@ mb.connect{ baud = 9600, format = "8N1", id = 1 }
 print(write_ok("h", 10, 55) and "written" or "failed")
 ```
 
+## Poll tab: several polls and writing
+The Poll tab can hold any number of polls on the same bus (chips at the top, "+ Add poll" copies the selected one). Each poll has its own slave ID, function, address range, scan time, data type and byte order - use one poll per slave ID or per address range. Start all / Stop all control every poll; requests share the bus one after another.
+To write: tap a row of a coil or holding-register poll (rows show a pencil), or open the Write panel at the bottom: choose slave ID, function (FC05 single coil, FC06 single register, FC15 multiple coils, FC16 multiple registers), address and value(s) separated by comma or space. For registers pick the type and byte order (a float needs FC16). "Fill from selected poll" copies ID, address and type from the current poll. Slave ID 0 is a broadcast.
+
 ## Function index
 mb.devices, mb.connect, mb.disconnect, mb.connected, mb.baud, mb.format, mb.id, mb.config, mb.settings, mb.trace
 mb.read, mb.write, mb.write_multi, mb.expect, mb.try

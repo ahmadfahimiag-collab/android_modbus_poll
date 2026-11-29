@@ -85,7 +85,7 @@ object Codec {
     private fun toL(v: Any): Long = when (v) {
         is Long -> v
         is Number -> v.toDouble().toLong()
-        else -> v.toString().trim().let { if (it.startsWith("0x", true)) it.drop(2).toLong(16) else it.toLong() }
+        else -> v.toString().trim().let { if (it.startsWith("0x", true)) it.drop(2).toLong(16) else it.toLongOrNull() ?: it.toDouble().toLong() }
     }
     private fun toD(v: Any): Double = if (v is Number) v.toDouble() else v.toString().trim().toDouble()
 

@@ -12,6 +12,8 @@ import android.os.Build
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -45,6 +47,15 @@ print("regs:", v[1], v[2])
 mb.disconnect()
 """
 
+data class PollItem(val id: Int, val name: String, val form: PollForm)
+data class WriteForm(val unit: String = "1", val fc: String = "06 · single register", val addr: String = "0", val values: String = "",
+                     val type: String = "U16", val order: String = "ABCD", val base1: Boolean = false)
+val WRITE_FCS = listOf("05 · single coil", "06 · single register", "15 · multiple coils", "16 · multiple registers")
+
+fun PollForm.toDef() = PollDef(
+    unit.toIntOrNull() ?: 1, fc.first().digitToInt(), ((addr.toIntOrNull() ?: 0) - (if (base1) 1 else 0)).coerceAtLeast(0),
+    qty.toIntOrNull() ?: 10, (interval.toLongOrNull() ?: 1000L).coerceAtLeast(20L), DType.valueOf(type), Order.valueOf(order))
+
 data class AskReq(val prompt: String, val default: String, val result: CompletableDeferred<String?>)
 
 class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBus, SettingsStore {
@@ -57,9 +68,6 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
     val traffic = MutableStateFlow<List<String>>(emptyList())
     val trafficPaused = MutableStateFlow(false)
     val scriptLog = MutableStateFlow<List<String>>(emptyList())
-    val pollState = MutableStateFlow(PollState())
-    val pollDef = MutableStateFlow<PollDef?>(null)
-    val polling = MutableStateFlow(false)
     val scriptRunning = MutableStateFlow(false)
     val ask = MutableStateFlow<AskReq?>(null)
     val note = MutableStateFlow("")
@@ -72,15 +80,23 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
     var luaConn by mutableStateOf(LuaConnForm())                // graphical settings of the Lua environment (Script tab)
     val luaEnv = LuaEnv(this) { scriptEnv.value = it }
     var conn by mutableStateOf(ConnForm())
-    var pollForm by mutableStateOf(PollForm())
+    var writeForm by mutableStateOf(WriteForm())
+    val writeNote = MutableStateFlow("")
     var scriptCode by mutableStateOf(SAMPLE_SCRIPT)
     var scriptName by mutableStateOf("script.lua")
     var loadGen by mutableIntStateOf(0)   // bumped after a workspace load so screens re-read the forms
 
     private var port: UsbSerialPort? = null
     private var master: ModbusMaster? = null
-    private var engine: PollEngine? = null
-    private var engineJob: Job? = null
+    // several independent polls share the one master (requests are queued on the bus)
+    val pollItems = mutableStateListOf<PollItem>()
+    var selectedPoll by mutableIntStateOf(0)
+    val pollStates = mutableStateMapOf<Int, PollState>()
+    val pollDefs = mutableStateMapOf<Int, PollDef>()
+    val pollRunning = mutableStateMapOf<Int, Boolean>()
+    private val engines = HashMap<Int, PollEngine>()
+    private val engineJobs = HashMap<Int, Job>()
+    private var nextPollId = 1
     private var lua: LuaScript? = null
     private var driver: UsbSerialDriver? = null
     private val owners = java.util.concurrent.ConcurrentHashMap<String, String>()                       // adapter name -> owner
@@ -112,6 +128,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
         }
         ContextCompat.registerReceiver(app, rx, f, ContextCompat.RECEIVER_NOT_EXPORTED)
         refresh()
+        addPoll()
         try { File(app.filesDir, "last_workspace.json").takeIf { it.exists() }?.let { loadWorkspace(it.readText()) } } catch (_: Exception) {}
         try { File(app.filesDir, "last_lua_workspace.json").takeIf { it.exists() }?.let { loadLuaWorkspace(it.readText()) } } catch (_: Exception) {}
     }
@@ -174,32 +191,53 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
     }
 
     fun disconnect() {
-        stopPoll(); stopScript()
+        stopAllPolls(); stopScript()
         try { port?.close() } catch (_: Exception) {}
         driver?.let { release(it) }
         driver = null; port = null; master = null; connected.value = false; status.value = "Disconnected"
     }
 
-    // ---------------- Poll ----------------
-    fun startPoll(def: PollDef) {
-        val m = master ?: return
-        stopPoll()
-        val e = PollEngine(m, viewModelScope); engine = e
-        pollState.value = PollState(); pollDef.value = def; polling.value = true
-        engineJob = viewModelScope.launch { e.state.collect { pollState.value = it } }
+    // ---------------- Polls (any number, each with its own slave ID / FC / address range) ----------------
+    fun addPoll(copyFrom: PollItem? = null) {
+        val id = nextPollId++
+        pollItems.add(PollItem(id, "Poll $id", copyFrom?.form ?: PollForm()))
+        selectedPoll = pollItems.lastIndex
+    }
+
+    fun removePoll(id: Int) {
+        stopPoll(id)
+        pollItems.removeAll { it.id == id }
+        pollStates.remove(id); pollDefs.remove(id); pollRunning.remove(id)
+        selectedPoll = selectedPoll.coerceIn(0, (pollItems.size - 1).coerceAtLeast(0))
+    }
+
+    fun updatePoll(id: Int, change: (PollItem) -> PollItem) {
+        val i = pollItems.indexOfFirst { it.id == id }
+        if (i >= 0) pollItems[i] = change(pollItems[i])
+    }
+
+    fun startPoll(id: Int) {
+        val m = master ?: run { note.value = "Not connected - use the Connect tab first"; return }
+        val item = pollItems.firstOrNull { it.id == id } ?: return
+        stopPoll(id)
+        val def = try { item.form.toDef() } catch (e: Exception) { note.value = "Invalid poll settings: ${e.message}"; return }
+        val e = PollEngine(m, viewModelScope); engines[id] = e
+        pollStates[id] = PollState(); pollDefs[id] = def; pollRunning[id] = true
+        engineJobs[id] = viewModelScope.launch { e.state.collect { pollStates[id] = it } }
         e.start(def)
     }
 
-    fun stopPoll() { engine?.stop(); engineJob?.cancel(); engine = null; polling.value = false }
+    fun stopPoll(id: Int) { engines.remove(id)?.stop(); engineJobs.remove(id)?.cancel(); pollRunning[id] = false }
+    fun startAllPolls() { pollItems.toList().forEach { startPoll(it.id) } }
+    fun stopAllPolls() { engines.keys.toList().forEach { stopPoll(it) } }
 
-    /** Write one cell of the poll table (FC05 for coils, FC06/FC16 for holding registers using the selected type). */
+    /** Write one cell of a poll table (FC05 for coils, FC06/FC16 for holding registers using the poll's type/order). */
     fun writeCell(def: PollDef, index: Int, text: String) {
         val m = master ?: return
         viewModelScope.launch {
             try {
                 if (def.fc == 1) {
-                    val on = text.trim() == "1" || text.trim().equals("true", true)
-                    m.writeCoil(def.unit, def.addr + index, on)
+                    m.writeCoil(def.unit, def.addr + index, bit(text.trim()))
                 } else {
                     val regs = Codec.encode(listOf<Any>(text.trim()), def.type, def.order)
                     val a = def.addr + index * def.type.regs
@@ -207,6 +245,39 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
                 }
                 note.value = "Written OK"
             } catch (e: Exception) { note.value = "Write failed: ${e.message}" }
+        }
+    }
+
+    private fun bit(s: String) = s == "1" || s.equals("true", true) || s.equals("on", true)
+
+    /** Write panel: FC05 / FC06 / FC15 / FC16 to any slave ID and address (unit 0 = broadcast). */
+    fun writeNow(f: WriteForm) {
+        val m = master ?: run { writeNote.value = "✗ not connected - use the Connect tab first"; return }
+        viewModelScope.launch {
+            writeNote.value = "Writing…"
+            try {
+                val unit = f.unit.trim().toInt()
+                require(unit in 0..247) { "slave ID must be 0..247" }
+                val fc = f.fc.take(2).toInt()
+                val addr = f.addr.trim().toInt() - (if (f.base1) 1 else 0)
+                require(addr in 0..65535) { "address out of range" }
+                val t = DType.parse(f.type); val o = Order.parse(f.order)
+                val toks = if (t == DType.STR && (fc == 6 || fc == 16)) listOf(f.values) else f.values.split(Regex("[,;\\s]+")).filter { it.isNotEmpty() }
+                require(toks.isNotEmpty()) { "enter a value" }
+                val msg = when (fc) {
+                    5 -> { m.writeCoil(unit, addr, bit(toks[0])); "FC05 coil $addr" }
+                    15 -> { m.writeCoils(unit, addr, toks.map { bit(it) }); "FC15 ${toks.size} coils from $addr" }
+                    6 -> {
+                        val r = Codec.encode(listOf<Any>(toks[0]), t, o)
+                        require(r.size == 1) { "this type needs ${r.size} registers - use FC16" }
+                        m.writeReg(unit, addr, r[0]); "FC06 register $addr"
+                    }
+                    16 -> { val r = Codec.encode(toks, t, o); m.writeRegs(unit, addr, r); "FC16 ${r.size} registers from $addr" }
+                    else -> throw IllegalArgumentException("function must be 05, 06, 15 or 16")
+                }
+                writeNote.value = "✓ $msg (slave $unit)"
+            } catch (e: ModbusException) { writeNote.value = "✗ ${e.kind}: ${e.message}" }
+            catch (e: Exception) { writeNote.value = "✗ ${e.message}" }
         }
     }
 
@@ -240,11 +311,19 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
     // ---------------- workspace (connection + poll page + current script + all saved scripts) ----------------
     fun workspaceJson(): String {
         val o = JSONObject().put("format", "modbuspoll-workspace").put("version", 1)
-        val c = conn; val p = pollForm
+        val c = conn
         o.put("connection", JSONObject().put("baud", c.baud).put("data", c.data).put("parity", c.parity).put("stop", c.stop)
             .put("timeout", c.timeout).put("retries", c.retries).put("delay", c.delay).put("rts", c.rts))
-        o.put("poll", JSONObject().put("unit", p.unit).put("fc", p.fc).put("addr", p.addr).put("qty", p.qty)
-            .put("interval", p.interval).put("base1", p.base1).put("type", p.type).put("order", p.order))
+        val arr = org.json.JSONArray()
+        pollItems.forEach { it ->
+            val p = it.form
+            arr.put(JSONObject().put("name", it.name).put("unit", p.unit).put("fc", p.fc).put("addr", p.addr).put("qty", p.qty)
+                .put("interval", p.interval).put("base1", p.base1).put("type", p.type).put("order", p.order))
+        }
+        o.put("polls", arr)
+        val w = writeForm
+        o.put("write", JSONObject().put("unit", w.unit).put("fc", w.fc).put("addr", w.addr).put("values", w.values)
+            .put("type", w.type).put("order", w.order).put("base1", w.base1))
         return o.toString(2)
     }
 
@@ -257,11 +336,28 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
                 c.optString("stop", d.stop), c.optString("timeout", d.timeout), c.optString("retries", d.retries),
                 c.optString("delay", d.delay), c.optBoolean("rts", d.rts))
         }
-        o.optJSONObject("poll")?.let { p ->
-            val d = pollForm
-            pollForm = PollForm(p.optString("unit", d.unit), p.optString("fc", d.fc), p.optString("addr", d.addr),
-                p.optString("qty", d.qty), p.optString("interval", d.interval), p.optBoolean("base1", d.base1),
-                p.optString("type", d.type), p.optString("order", d.order))
+        stopAllPolls()
+        fun pf(p: JSONObject, d: PollForm) = PollForm(p.optString("unit", d.unit), p.optString("fc", d.fc), p.optString("addr", d.addr),
+            p.optString("qty", d.qty), p.optString("interval", d.interval), p.optBoolean("base1", d.base1),
+            p.optString("type", d.type), p.optString("order", d.order))
+        val loaded = mutableListOf<PollItem>()
+        val arr = o.optJSONArray("polls")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val p = arr.getJSONObject(i)
+                loaded.add(PollItem(nextPollId++, p.optString("name", "Poll ${i + 1}"), pf(p, PollForm())))
+            }
+        } else {
+            o.optJSONObject("poll")?.let { p -> loaded.add(PollItem(nextPollId++, "Poll 1", pf(p, PollForm()))) }   // older single-poll files
+        }
+        if (loaded.isNotEmpty()) {
+            pollItems.clear(); pollItems.addAll(loaded); selectedPoll = 0
+            pollStates.clear(); pollDefs.clear(); pollRunning.clear()
+        }
+        o.optJSONObject("write")?.let { w ->
+            val d = writeForm
+            writeForm = WriteForm(w.optString("unit", d.unit), w.optString("fc", d.fc), w.optString("addr", d.addr),
+                w.optString("values", d.values), w.optString("type", d.type), w.optString("order", d.order), w.optBoolean("base1", d.base1))
         }
         loadGen++
     }
