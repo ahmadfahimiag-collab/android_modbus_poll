@@ -291,9 +291,10 @@ mb.connect{ baud = 9600, format = "8N1", id = 1 }
 print(write_ok("h", 10, 55) and "written" or "failed")
 ```
 
-## Poll tab: several polls and writing
-The Poll tab can hold any number of polls on the same bus (chips at the top, "+ Add poll" copies the selected one). Each poll has its own slave ID, function, address range, scan time, data type and byte order - use one poll per slave ID or per address range. Start all / Stop all control every poll; requests share the bus one after another.
-To write: tap a row of a coil or holding-register poll (rows show a pencil), or open the Write panel at the bottom: choose slave ID, function (FC05 single coil, FC06 single register, FC15 multiple coils, FC16 multiple registers), address and value(s) separated by comma or space. For registers pick the type and byte order (a float needs FC16). "Fill from selected poll" copies ID, address and type from the current poll. Slave ID 0 is a broadcast.
+## Poll tab: polls, setup and writing
+The Poll tab works like Modbus Poll: any number of polls on the same bus, one header line per poll with its own counters (Tx = n: Err = n: ID = n: F = nn: SR = nnnms: TO = nnnms), and a large data table for the selected poll. Toolbar: Start/Stop, Start all, Stop all, Setup, Write, + New (copy of the selected poll), Reset counters, Delete.
+Setup (Read/Write Definition): name, slave ID, function 01-04, address, quantity, scan rate, timeout and retries (each poll has its own), display type, byte order and PLC addresses (base 1). A running poll restarts when you press OK.
+Write: tap a coil or holding-register row, or press Write in the toolbar. Choose FC05 single coil, FC15 multiple coils, FC06 single register or FC16 multiple registers (a single register can be written with FC16 too), then slave ID, address, timeout and value(s) separated by comma or space; for registers pick the type and byte order. Press Send: the dialog stays open and shows the result (Response ok or the error); "Close dialog on Response ok" closes it automatically. Slave ID 0 is a broadcast.
 
 ## Function index
 mb.devices, mb.connect, mb.disconnect, mb.connected, mb.baud, mb.format, mb.id, mb.config, mb.settings, mb.trace

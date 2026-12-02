@@ -1,150 +1,230 @@
 package com.example.modbuspoll
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 private val Mono2 = FontFamily.Monospace
-private val POLL_FCS = listOf("1 - Coils", "2 - Discrete inputs", "3 - Holding regs", "4 - Input regs")
+private val POLL_FCS = listOf("1 - Read Coils", "2 - Read Discrete Inputs", "3 - Read Holding Registers", "4 - Read Input Registers")
 
-/** Several independent polls on the same bus (different slave IDs and/or address ranges), plus a write panel. */
+/**
+ * Modbus Poll layout: a toolbar, one header line per poll ("Tx = n: Err = n: ID = n: F = nn: SR = nnnms", own counters),
+ * the data table of the selected poll (most of the screen), and dialogs for Setup (Read/Write Definition) and Write.
+ */
 @Composable fun PollScreen(vm: MainViewModel) {
     val connected by vm.connected.collectAsState()
     val note by vm.note.collectAsState()
     val items = vm.pollItems
     val sel = vm.selectedPoll.coerceIn(0, (items.size - 1).coerceAtLeast(0))
     val cur = items.getOrNull(sel)
+    var setupOpen by remember { mutableStateOf(false) }
+    val running = cur != null && vm.pollRunning[cur.id] == true
+    val pad = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
 
-    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(items) { i, p ->
-                val run = vm.pollRunning[p.id] == true
-                val err = run && vm.pollStates[p.id]?.lastError != null
-                FilterChip(selected = i == sel, onClick = { vm.selectedPoll = i },
-                    label = { Text((if (run) (if (err) "⚠ " else "▶ ") else "") + p.name) })
-            }
-            item { AssistChip(onClick = { vm.addPoll(cur) }, label = { Text("+ Add poll") }) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Button(enabled = connected && cur != null, contentPadding = pad,
+                onClick = { cur?.let { if (running) vm.stopPoll(it.id) else vm.startPoll(it.id) } }) { Tb(if (running) "■ Stop" else "▶ Start") }
+            OutlinedButton(enabled = connected, contentPadding = pad, onClick = { vm.startAllPolls() }) { Tb("Start all") }
+            OutlinedButton(contentPadding = pad, onClick = { vm.stopAllPolls() }) { Tb("Stop all") }
+            OutlinedButton(enabled = cur != null, contentPadding = pad, onClick = { setupOpen = true }) { Tb("Setup…") }
+            OutlinedButton(contentPadding = pad, onClick = { vm.openWrite(writePrefill(cur)) }) { Tb("✎ Write…") }
+            OutlinedButton(contentPadding = pad, onClick = { vm.addPoll(cur); setupOpen = true }) { Tb("+ New") }
+            OutlinedButton(enabled = cur != null, contentPadding = pad, onClick = { cur?.let { vm.resetPoll(it.id) } }) { Tb("Reset counters") }
+            OutlinedButton(enabled = cur != null && items.size > 1, contentPadding = pad, onClick = { cur?.let { vm.removePoll(it.id) } }) { Tb("Delete") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(enabled = connected, onClick = { vm.startAllPolls() }) { Text("Start all", fontSize = 12.sp) }
-            OutlinedButton(onClick = { vm.stopAllPolls() }) { Text("Stop all", fontSize = 12.sp) }
-            if (items.size > 1 && cur != null) TextButton(onClick = { vm.removePoll(cur.id) }) { Text("Delete this poll", fontSize = 12.sp) }
-        }
-        if (cur != null) PollEditor(vm, cur, connected, Modifier.weight(1f))
-        if (note.isNotEmpty()) Text(note, fontSize = 12.sp)
-        WritePanel(vm, cur, connected)
-    }
-}
+        if (!connected) Text("Not connected - open the Connect tab", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
 
-@Composable private fun PollEditor(vm: MainViewModel, cur: PollItem, connected: Boolean, modifier: Modifier) {
-    val f = cur.form
-    fun set(n: PollForm) = vm.updatePoll(cur.id) { it.copy(form = n) }
-    val running = vm.pollRunning[cur.id] == true
-    val st = vm.pollStates[cur.id] ?: PollState()
-    val d = vm.pollDefs[cur.id]
-    val off = if (f.base1) 1 else 0
-    var edit by remember(cur.id) { mutableStateOf<Int?>(null) }
-    var editText by remember(cur.id) { mutableStateOf("") }
-
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Field("Poll name", cur.name, { n -> vm.updatePoll(cur.id) { it.copy(name = n) } }, Modifier.fillMaxWidth(), number = false)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("Slave ID", f.unit, { set(f.copy(unit = it)) }, Modifier.weight(1f))
-            Choice("FC", POLL_FCS, f.fc, { set(f.copy(fc = it)) }, Modifier.weight(2f).align(Alignment.CenterVertically))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 150.dp)) {
+            itemsIndexed(items) { i, p -> PollHeader(vm, p, i == sel) { vm.selectedPoll = i } }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("Address", f.addr, { set(f.copy(addr = it)) }, Modifier.weight(1f))
-            Field("Quantity (regs)", f.qty, { set(f.copy(qty = it)) }, Modifier.weight(1f))
-            Field("Scan ms", f.interval, { set(f.copy(interval = it)) }, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Choice("Type", DType.values().map { it.name }, f.type, { set(f.copy(type = it)) }, Modifier.weight(1f))
-            Choice("Order", Order.values().map { it.name }, f.order, { set(f.copy(order = it)) }, Modifier.weight(1f))
-            Switch(checked = f.base1, onCheckedChange = { set(f.copy(base1 = it)) }); Text("base 1", fontSize = 12.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = connected, onClick = { if (running) vm.stopPoll(cur.id) else vm.startPoll(cur.id) }) { Text(if (running) "Stop" else "Start") }
-            Text("OK ${st.ok}  Err ${st.err}  ${st.lastMs} ms", fontFamily = Mono2, fontSize = 12.sp)
-        }
-        if (st.lastError != null) Text("⚠ ${st.lastError}", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-        if (running) Text("Changes to this poll apply after Stop / Start.", fontSize = 11.sp)
         HorizontalDivider()
+        if (cur != null) PollTable(vm, cur, Modifier.weight(1f)) else Spacer(Modifier.weight(1f))
+        if (note.isNotEmpty()) Text(note, fontSize = 11.sp)
+    }
+    if (setupOpen && cur != null) SetupDialog(vm, cur) { setupOpen = false }
+    if (vm.writeOpen) WriteDialog(vm, connected)
+}
 
-        val cells: List<String> = when {
-            d == null -> emptyList()
-            d.fc <= 2 -> st.values.map { it.toString() }
-            else -> Codec.format(st.values, d.type, d.order)
+@Composable private fun Tb(text: String) = Text(text, fontSize = 12.sp, maxLines = 1, softWrap = false)
+
+/** Like the title bar of a Modbus Poll window: each poll shows its own counters. */
+@Composable private fun PollHeader(vm: MainViewModel, p: PollItem, selected: Boolean, onClick: () -> Unit) {
+    val f = p.form
+    val run = vm.pollRunning[p.id] == true
+    val st = vm.pollStates[p.id] ?: PollState()
+    val fcN = f.fc.firstOrNull()?.digitToIntOrNull() ?: 3
+    val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    val err = run && st.lastError != null
+    Column(Modifier.fillMaxWidth().background(bg).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 3.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text((if (run) "▶ " else "■ ") + p.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(if (!run) "stopped" else if (err) (st.lastError ?: "") else "OK ${st.lastMs}ms", fontSize = 11.sp, maxLines = 1,
+                color = if (err) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        val step = if (d == null || d.fc <= 2) 1 else d.type.regs
-        val writable = d != null && (d.fc == 1 || d.fc == 3)
-        if (writable) Text("Tap a row to write that value (FC05 / FC06 / FC16). More options: Write panel below.", fontSize = 11.sp)
-        LazyColumn(Modifier.weight(1f)) {
+        Text("Tx = ${st.ok + st.err}: Err = ${st.err}: ID = ${f.unit}: F = ${"%02d".format(fcN)}: SR = ${f.interval}ms: TO = ${f.timeout}ms",
+            fontFamily = Mono2, fontSize = 10.5.sp)
+    }
+}
+
+private fun rowsFor(d: PollDef) = if (d.fc <= 2) d.qty else if (d.type == DType.STR) 1 else d.qty / d.type.regs
+
+/** The data table: as large as possible. Tap a coil / holding-register row to open the Write dialog for it. */
+@Composable private fun PollTable(vm: MainViewModel, cur: PollItem, modifier: Modifier) {
+    val f = cur.form
+    val st = vm.pollStates[cur.id] ?: PollState()
+    val d = vm.pollDefs[cur.id] ?: runCatching { f.toDef() }.getOrNull()
+    val off = if (f.base1) 1 else 0
+    val cells: List<String> = when {
+        d == null -> emptyList()
+        st.values.isNotEmpty() -> if (d.fc <= 2) st.values.map { it.toString() } else Codec.format(st.values, d.type, d.order)
+        else -> List(rowsFor(d).coerceIn(0, 200)) { "-" }
+    }
+    val step = if (d == null || d.fc <= 2) 1 else d.type.regs
+    val writable = d != null && (d.fc == 1 || d.fc == 3)
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+            Text("Address", fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
+            Text("Value" + if (writable) "   (tap a row to write)" else "", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        HorizontalDivider()
+        LazyColumn(Modifier.fillMaxSize()) {
             itemsIndexed(cells) { i, v ->
-                Row(Modifier.fillMaxWidth().clickable(enabled = writable) { edit = i; editText = v }.padding(vertical = 6.dp, horizontal = 4.dp)) {
-                    Text("${(d?.addr ?: 0) + i * step + off}", fontFamily = Mono2, modifier = Modifier.width(80.dp))
-                    Text(v, fontFamily = Mono2, modifier = Modifier.weight(1f))
-                    if (writable) Text("✎", fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth().clickable(enabled = writable) {
+                    if (d != null) vm.openWrite(cellPrefill(d, f, i, step, off, v))
+                }.padding(vertical = 3.dp, horizontal = 6.dp)) {
+                    Text("${(d?.addr ?: 0) + i * step + off}", fontFamily = Mono2, fontSize = 13.sp, modifier = Modifier.width(72.dp))
+                    Text(v, fontFamily = Mono2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    if (writable) Text("✎", fontSize = 11.sp)
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = 0.5.dp)
             }
         }
     }
-    val e = edit
-    if (e != null && d != null) AlertDialog(
-        onDismissRequest = { edit = null },
-        title = { Text("Write unit ${d.unit}, address ${d.addr + e * (if (d.fc <= 2) 1 else d.type.regs) + off}") },
-        text = { Field("Value (${if (d.fc == 1) "0/1" else d.type.name})", editText, { editText = it }, number = false) },
-        confirmButton = { TextButton(onClick = { vm.writeCell(d, e, editText); edit = null }) { Text("Write") } },
-        dismissButton = { TextButton(onClick = { edit = null }) { Text("Cancel") } })
 }
 
-/** Write to any slave ID / address with FC05, FC06, FC15 or FC16 – independent of the polls. */
-@Composable private fun WritePanel(vm: MainViewModel, cur: PollItem?, connected: Boolean) {
-    var open by rememberSaveable { mutableStateOf(false) }
+private fun fcFor(isCoil: Boolean, regs: Int) = when { isCoil -> WRITE_FCS[0]; regs > 1 -> WRITE_FCS[3]; else -> WRITE_FCS[1] }
+
+private fun writePrefill(c: PollItem?): WriteForm? {
+    if (c == null) return null
+    val f = c.form
+    val t = runCatching { DType.valueOf(f.type) }.getOrDefault(DType.U16)
+    val coil = (f.fc.firstOrNull()?.digitToIntOrNull() ?: 3) <= 2
+    return WriteForm(f.unit, fcFor(coil, t.regs), f.addr, "", f.type, f.order, f.base1, f.timeout)
+}
+
+private fun cellPrefill(d: PollDef, f: PollForm, index: Int, step: Int, off: Int, value: String): WriteForm {
+    val t = runCatching { DType.valueOf(f.type) }.getOrDefault(DType.U16)
+    return WriteForm(d.unit.toString(), fcFor(d.fc == 1, t.regs), ((d.addr) + index * step + off).toString(),
+        if (value == "-") "" else value, f.type, f.order, f.base1, f.timeout)
+}
+
+// ---------------- dialogs ----------------
+@Composable private fun FullDialog(title: String, onClose: () -> Unit, actions: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, modifier = Modifier.fillMaxWidth(0.96f).heightIn(max = 600.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions() }
+            }
+        }
+    }
+}
+
+/** Modbus Poll "Read/Write Definition": everything about one poll, including its own timeout and retries. */
+@Composable private fun SetupDialog(vm: MainViewModel, cur: PollItem, onClose: () -> Unit) {
+    var name by remember(cur.id) { mutableStateOf(cur.name) }
+    var f by remember(cur.id) { mutableStateOf(cur.form) }
+    FullDialog("Read/Write Definition", onClose, actions = {
+        TextButton(onClick = onClose) { Text("Cancel") }
+        Button(onClick = { vm.applySetup(cur.id, name, f); onClose() }) { Text("OK") }
+    }) {
+        Field("Name", name, { name = it }, Modifier.fillMaxWidth(), number = false)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Slave ID", f.unit, { f = f.copy(unit = it) }, Modifier.weight(1f))
+            Choice("Function", POLL_FCS, f.fc, { f = f.copy(fc = it) }, Modifier.weight(2f).align(Alignment.CenterVertically))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Address", f.addr, { f = f.copy(addr = it) }, Modifier.weight(1f))
+            Field("Quantity", f.qty, { f = f.copy(qty = it) }, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Scan rate ms", f.interval, { f = f.copy(interval = it) }, Modifier.weight(1f))
+            Field("Timeout ms", f.timeout, { f = f.copy(timeout = it) }, Modifier.weight(1f))
+            Field("Retries", f.retries, { f = f.copy(retries = it) }, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Display", DType.values().map { it.name }, f.type, { f = f.copy(type = it) }, Modifier.weight(1f))
+            Choice("Order", Order.values().map { it.name }, f.order, { f = f.copy(order = it) }, Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = f.base1, onCheckedChange = { f = f.copy(base1 = it) }); Spacer(Modifier.width(8.dp))
+            Text("PLC addresses (base 1)", fontSize = 13.sp)
+        }
+        if (vm.pollRunning[cur.id] == true) Text("The poll is restarted when you press OK.", fontSize = 11.sp)
+    }
+}
+
+@Composable private fun RowScope.FcRadio(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.weight(1f).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(label, fontSize = 12.sp)
+    }
+}
+
+/**
+ * Modbus Poll "Write" dialog: slave ID, address, value, function 05/06/15/16 (a single register can be written with
+ * FC16 too), result line ("Response ok" / error) that stays visible, optional "close dialog on Response ok".
+ */
+@Composable private fun WriteDialog(vm: MainViewModel, connected: Boolean) {
     val w = vm.writeForm
     val res by vm.writeNote.collectAsState()
     val isReg = w.fc.startsWith("06") || w.fc.startsWith("16")
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("✎ Write  (FC05 · FC06 · FC15 · FC16)", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(if (open) "▾" else "▸")
+    FullDialog("Write", { vm.writeOpen = false }, actions = {
+        TextButton(onClick = { vm.writeOpen = false }) { Text("Close") }
+        Button(enabled = connected, onClick = { vm.writeNow(w) }) { Text("Send") }
+    }) {
+        Text("Function", fontSize = 11.sp)
+        Row { FcRadio("05 Write single coil", w.fc.startsWith("05")) { vm.writeForm = w.copy(fc = WRITE_FCS[0]) }
+              FcRadio("15 Write multiple coils", w.fc.startsWith("15")) { vm.writeForm = w.copy(fc = WRITE_FCS[2]) } }
+        Row { FcRadio("06 Write single register", w.fc.startsWith("06")) { vm.writeForm = w.copy(fc = WRITE_FCS[1]) }
+              FcRadio("16 Write multiple registers", w.fc.startsWith("16")) { vm.writeForm = w.copy(fc = WRITE_FCS[3]) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Slave ID", w.unit, { vm.writeForm = w.copy(unit = it) }, Modifier.weight(1f))
+            Field("Address", w.addr, { vm.writeForm = w.copy(addr = it) }, Modifier.weight(1f))
+            Field("Timeout ms", w.timeout, { vm.writeForm = w.copy(timeout = it) }, Modifier.weight(1f))
         }
-        if (open) Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("Slave ID", w.unit, { vm.writeForm = w.copy(unit = it) }, Modifier.weight(1f))
-                Choice("FC", WRITE_FCS, w.fc, { vm.writeForm = w.copy(fc = it) }, Modifier.weight(2f).align(Alignment.CenterVertically))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Field("Address", w.addr, { vm.writeForm = w.copy(addr = it) }, Modifier.weight(1f))
-                Switch(checked = w.base1, onCheckedChange = { vm.writeForm = w.copy(base1 = it) }); Text("base 1", fontSize = 12.sp)
-            }
-            if (isReg) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Choice("Type", DType.values().map { it.name }, w.type, { vm.writeForm = w.copy(type = it) }, Modifier.weight(1f))
-                Choice("Order", Order.values().map { it.name }, w.order, { vm.writeForm = w.copy(order = it) }, Modifier.weight(1f))
-            }
-            Field(if (isReg) "Value(s) – comma or space separated" else "Value(s) 1/0 – comma or space separated",
-                w.values, { vm.writeForm = w.copy(values = it) }, Modifier.fillMaxWidth(), number = false)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = connected, onClick = { vm.writeNow(w) }) { Text("Write") }
-                OutlinedButton(enabled = cur != null, onClick = {
-                    cur?.let { c -> vm.writeForm = w.copy(unit = c.form.unit, addr = c.form.addr, type = c.form.type, order = c.form.order, base1 = c.form.base1) }
-                }) { Text("Fill from selected poll", fontSize = 12.sp) }
-            }
-            if (res.isNotEmpty()) Text(res, fontSize = 13.sp)
+        if (isReg) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Type", DType.values().map { it.name }, w.type, { vm.writeForm = w.copy(type = it) }, Modifier.weight(1f))
+            Choice("Order", Order.values().map { it.name }, w.order, { vm.writeForm = w.copy(order = it) }, Modifier.weight(1f))
         }
+        Field(if (isReg) "Value(s) - comma or space separated" else "Value(s) 1 / 0 - comma or space separated",
+            w.values, { vm.writeForm = w.copy(values = it) }, Modifier.fillMaxWidth(), number = false)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = w.base1, onCheckedChange = { vm.writeForm = w.copy(base1 = it) }); Spacer(Modifier.width(8.dp))
+            Text("PLC addresses (base 1)", fontSize = 13.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = w.closeOnOk, onCheckedChange = { vm.writeForm = w.copy(closeOnOk = it) }); Spacer(Modifier.width(8.dp))
+            Text("Close dialog on \"Response ok\"", fontSize = 13.sp)
+        }
+        Text("Result", fontSize = 11.sp)
+        Text(if (res.isEmpty()) "-" else res, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            color = if (res.startsWith("✗")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
     }
 }

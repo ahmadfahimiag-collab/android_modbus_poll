@@ -31,12 +31,13 @@ class ModbusMaster(
     fun apply(c: SerialCfg) { port.setParameters(c.baud, c.dataBits, c.stopBits, c.parity); cfg = c }
 
     /** Sends request; returns validated payload (empty for broadcast). Throws ModbusException. */
-    suspend fun call(req: ByteArray): ByteArray = mutex.withLock {
+    /** timeout / retriesN override the master defaults for this one call (each poll has its own). */
+    suspend fun call(req: ByteArray, timeout: Int? = null, retriesN: Int? = null): ByteArray = mutex.withLock {
         withContext(Dispatchers.IO) {
             if (req[0].toInt() == 0) { send(req); Thread.sleep(broadcastDelayMs); return@withContext ByteArray(0) }
             var last = ModbusException("Timeout", kind = "timeout")
-            for (attempt in 0..retries) {
-                try { send(req); return@withContext Rtu.parse(req, receive(req)) }
+            for (attempt in 0..(retriesN ?: retries)) {
+                try { send(req); return@withContext Rtu.parse(req, receive(req, timeout ?: timeoutMs)) }
                 catch (e: ModbusException) { last = e; if (e.code >= 0) throw e }
                 catch (e: java.io.IOException) { last = ModbusException("USB error: ${e.message}", kind = "usb") }
                 catch (e: UnsupportedOperationException) { throw ModbusException("Adapter does not support RTS control - disable the RTS option", kind = "usb") }
@@ -54,11 +55,11 @@ class ModbusMaster(
         if (rtsDirection) { Thread.sleep(req.size * 11_000L / cfg.baud + 2); port.rts = false }
     }
 
-    private fun receive(req: ByteArray): ByteArray {
+    private fun receive(req: ByteArray, tmo: Int): ByteArray {
         val buf = ByteArray(300); val tmp = ByteArray(256)
         var n = 0; var need = -1; var lastRx = 0L
         val silence = maxOf(20L, 4 * 11_000L / cfg.baud + 2)
-        val end = System.currentTimeMillis() + timeoutMs
+        val end = System.currentTimeMillis() + tmo
         while (System.currentTimeMillis() < end) {
             val r = port.read(tmp, 20)
             val now = System.currentTimeMillis()
@@ -77,12 +78,12 @@ class ModbusMaster(
     private fun chk(q: Int, max: Int) { if (q !in 1..max) throw ModbusException("Quantity must be 1..$max", kind = "range") }
 
     // ---------- data access: FC 01 02 03 04 05 06 15 16 ----------
-    suspend fun readRegs(u: Int, fc: Int, a: Int, q: Int): List<Int> { chk(q, 125); return Rtu.regs(call(Rtu.read(u, fc, a, q))) }
-    suspend fun readBits(u: Int, fc: Int, a: Int, q: Int): List<Boolean> { chk(q, 2000); return Rtu.bits(call(Rtu.read(u, fc, a, q)), q) }
-    suspend fun writeReg(u: Int, a: Int, v: Int) { call(Rtu.writeReg(u, a, v)) }
-    suspend fun writeRegs(u: Int, a: Int, v: List<Int>) { chk(v.size, 123); call(Rtu.writeRegs(u, a, v)) }
-    suspend fun writeCoil(u: Int, a: Int, v: Boolean) { call(Rtu.writeCoil(u, a, v)) }
-    suspend fun writeCoils(u: Int, a: Int, v: List<Boolean>) { chk(v.size, 1968); call(Rtu.writeCoils(u, a, v)) }
+    suspend fun readRegs(u: Int, fc: Int, a: Int, q: Int, tmo: Int? = null, rt: Int? = null): List<Int> { chk(q, 125); return Rtu.regs(call(Rtu.read(u, fc, a, q), tmo, rt)) }
+    suspend fun readBits(u: Int, fc: Int, a: Int, q: Int, tmo: Int? = null, rt: Int? = null): List<Boolean> { chk(q, 2000); return Rtu.bits(call(Rtu.read(u, fc, a, q), tmo, rt), q) }
+    suspend fun writeReg(u: Int, a: Int, v: Int, tmo: Int? = null, rt: Int? = null) { call(Rtu.writeReg(u, a, v), tmo, rt) }
+    suspend fun writeRegs(u: Int, a: Int, v: List<Int>, tmo: Int? = null, rt: Int? = null) { chk(v.size, 123); call(Rtu.writeRegs(u, a, v), tmo, rt) }
+    suspend fun writeCoil(u: Int, a: Int, v: Boolean, tmo: Int? = null, rt: Int? = null) { call(Rtu.writeCoil(u, a, v), tmo, rt) }
+    suspend fun writeCoils(u: Int, a: Int, v: List<Boolean>, tmo: Int? = null, rt: Int? = null) { chk(v.size, 1968); call(Rtu.writeCoils(u, a, v), tmo, rt) }
 
     // ---------- FC 07 / 08 / 11 / 12 / 17 ----------
     suspend fun exceptionStatus(u: Int): Int = call(Rtu.frame(u, 7))[0].toInt() and 0xFF

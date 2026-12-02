@@ -129,23 +129,20 @@ private val Mono = FontFamily.Monospace
     SideEffect { vm.scriptCode = code; vm.scriptName = name }
     var openMenu by remember { mutableStateOf(false) }
     var exMenu by remember { mutableStateOf(false) }
+    var wsMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     LaunchedEffect(log.size) { if (log.isNotEmpty()) listState.animateScrollToItem(log.size - 1) }
 
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LuaConnPanel(vm)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = { saveLua.launch("scripts.mblua.json") }) { Text("Save Lua workspace…", fontSize = 12.sp) }
-            TextButton(onClick = { loadLua.launch(arrayOf("*/*")) }) { Text("Load…", fontSize = 12.sp) }
-            TextButton(onClick = { vm.clearSettings() }) { Text("Reset settings", fontSize = 12.sp) }
-        }
-        if (sNote.isNotEmpty()) Text(sNote, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!running) Button(onClick = { vm.runScript(code) }) { Text("▶ Run") }
-            else Button(onClick = { vm.stopScript() }) { Text("■ Stop") }
-            OutlinedButton(onClick = { name = vm.saveScript(name, code) }) { Text("Save") }
+        val pad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (!running) Button(contentPadding = pad, onClick = { vm.runScript(code) }) { Text("▶ Run", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+            else Button(contentPadding = pad, onClick = { vm.stopScript() }) { Text("■ Stop", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+            OutlinedButton(contentPadding = pad, onClick = { name = vm.saveScript(name, code) }) { Text("Save", fontSize = 13.sp, maxLines = 1, softWrap = false) }
             Box {
-                OutlinedButton(onClick = { openMenu = true }) { Text("Open") }
+                OutlinedButton(contentPadding = pad, onClick = { openMenu = true }) { Text("Open ▾", fontSize = 13.sp, maxLines = 1, softWrap = false) }
                 DropdownMenu(expanded = openMenu, onDismissRequest = { openMenu = false }) {
                     val l = vm.listScripts()
                     if (l.isEmpty()) DropdownMenuItem(text = { Text("(none saved)") }, onClick = { openMenu = false })
@@ -153,13 +150,27 @@ private val Mono = FontFamily.Monospace
                 }
             }
             Box {
-                OutlinedButton(onClick = { exMenu = true }) { Text("Examples") }
+                OutlinedButton(contentPadding = pad, onClick = { exMenu = true }) { Text("Examples ▾", fontSize = 13.sp, maxLines = 1, softWrap = false) }
                 DropdownMenu(expanded = exMenu, onDismissRequest = { exMenu = false }) {
                     vm.listExamples().forEach { n -> DropdownMenuItem(text = { Text(n) }, onClick = { code = vm.loadExample(n); name = n; exMenu = false }) }
                 }
             }
+            Box {
+                TextButton(contentPadding = pad, onClick = { wsMenu = true }) { Text("⋮ Workspace", fontSize = 13.sp, maxLines = 1, softWrap = false) }
+                DropdownMenu(expanded = wsMenu, onDismissRequest = { wsMenu = false }) {
+                    DropdownMenuItem(text = { Text("Save Lua workspace…") }, onClick = { wsMenu = false; saveLua.launch("scripts.mblua.json") })
+                    DropdownMenuItem(text = { Text("Load Lua workspace…") }, onClick = { wsMenu = false; loadLua.launch(arrayOf("*/*")) })
+                    DropdownMenuItem(text = { Text("Reset remembered settings") }, onClick = { wsMenu = false; vm.clearSettings() })
+                }
+            }
         }
-        OutlinedTextField(name, { name = it }, label = { Text("File name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (sNote.isNotEmpty()) Text(sNote, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("File: ", fontSize = 12.sp)
+            androidx.compose.foundation.text.BasicTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = Mono, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.weight(1f))
+        }
         OutlinedTextField(code, { code = it }, modifier = Modifier.fillMaxWidth().weight(1.3f),
             textStyle = androidx.compose.ui.text.TextStyle(fontFamily = Mono, fontSize = 13.sp), label = { Text("Lua") })
         Row(verticalAlignment = Alignment.CenterVertically) {

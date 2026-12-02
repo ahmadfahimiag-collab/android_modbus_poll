@@ -48,33 +48,34 @@ Phone ──OTG cable──> USB→RS485 adapter ──A/B──> device (A/+ , 
 
 Steps: **Scan USB devices → select adapter → Connect**. *Apply settings* changes the parameters while connected.
 
-## 5. Poll tab
-Equivalent of Modbus Poll windows, but any number of them on **one bus**: each *poll* has its own slave ID, function, address range, scan time, data type and byte order. Typical uses: several slave IDs on the same RS-485 line, or several address ranges (e.g. float values and a status register) of one device.
+## 5. Poll tab (Modbus Poll layout)
+The Poll tab follows the structure of *Modbus Poll* for Windows: every **poll** is one "window" with its own *Read/Write Definition*, and any number of polls run on **one bus** (different slave IDs and/or address ranges). The screen is organised so that the data table gets most of the space:
 
-- Chips at the top select the poll (`▶` = running, `⚠` = last request failed). **+ Add poll** creates a new poll as a copy of the selected one; **Start all / Stop all** control every poll; **Delete this poll** removes one.
-- All polls share the connection: requests are sent one after another, so with many polls or short scan times the real refresh time grows (the `ms` value shows the last response time). Changes to a running poll apply after *Stop / Start*.
+1. **Toolbar** (scrolls sideways): **▶ Start / ■ Stop** (selected poll), **Start all**, **Stop all**, **Setup…**, **✎ Write…**, **+ New** (new poll, starts as a copy of the selected one and opens Setup), **Reset counters**, **Delete**.
+2. **Poll list** – one header line per poll, like the title bar of a Modbus Poll window, with **its own counters**:
+   `Tx = 523: Err = 0: ID = 1: F = 03: SR = 1000ms: TO = 1000ms` plus the status (`OK 42ms`, `stopped`, or the last error such as `Timeout`). Tap a header to select that poll.
+3. **Data table** of the selected poll: *Address | Value*, dense rows. Tap a coil / holding-register row to write it.
 
-| Field | Meaning |
+**Setup… (Read/Write Definition)** – name, Slave ID, Function (01 Read Coils, 02 Read Discrete Inputs, 03 Read Holding Registers, 04 Read Input Registers), Address, Quantity, **Scan rate**, **Timeout** and **Retries** (both per poll – a slow device can have 3000 ms while a fast one keeps 300 ms), Display (data type) and byte Order, *PLC addresses (base 1)*. A running poll is restarted when you press OK.
+
+**Write…** – the *Write* dialog of Modbus Poll: choose the function **05 Write single coil · 15 Write multiple coils · 06 Write single register · 16 Write multiple registers** (a single register can also be written with FC16, as many devices require), then Slave ID, Address, Timeout, Value(s) (several values separated by comma or space; for registers also Type / Order; coils 1 / 0) and press **Send**. The dialog **stays open** and shows the **Result** (`✓ Response ok - FC16 1 register(s) from 100 (slave 3)` or `✗ Timeout`), so you can send again; the option *Close dialog on "Response ok"* closes it automatically. Opening the dialog by tapping a table row pre-fills slave ID, address, current value, type and order; opening it from the toolbar pre-fills slave ID and start address of the selected poll. Slave ID 0 sends a broadcast.
+
+| Setup field | Meaning |
 |---|---|
-| Poll name | Label shown on the chip |
-| Slave ID | 1–247 |
-| FC | 1 Coils · 2 Discrete inputs · 3 Holding registers · 4 Input registers |
-| Address / Quantity | Start address and number of **registers** (or bits) to read |
-| Scan ms | Poll period |
-| Type / Order | How register values are displayed – see [data types](#83-data-types--byte-order) |
-| base 1 | Address base 1 (PLC style) instead of 0 |
+| Scan rate | Time between two requests of this poll |
+| Timeout / Retries | Response timeout and re-send count for this poll (the Connect tab values are only defaults for scripts/writes) |
+| Display / Order | How register values are shown – see [data types](#83-data-types--byte-order) |
+| PLC addresses (base 1) | Address base 1 (PLC style) instead of 0 |
 
-**Writing – two ways**
-1. **Tap a row** of a coil or holding-register poll (rows show ✎): enter the value in the poll's *Type* (e.g. `3.14` with `F32`, `0x1A2B` with `HEX`, `1` for a coil). One register → FC06, several registers → FC16 automatically.
-2. **Write panel** (bottom of the Poll tab, tap *✎ Write*): choose **slave ID, function (FC05 single coil · FC06 single register · FC15 multiple coils · FC16 multiple registers), address and value(s)**; for registers also *Type* and *Order*. Several values separated by comma or space (`10 20 30`; for coils `1 0 1 1`; the text type takes the whole text). **Fill from selected poll** copies slave ID, address, type and order from the current poll. The result (`✓ FC16 2 registers from 100 (slave 3)` or `✗ timeout: …`) is shown under the button. Slave ID 0 sends a broadcast.
+All polls share the connection: requests are sent one after another, so with many polls or short scan rates the real refresh time grows (the `ms` value of each poll shows its last response time).
 
-> Example: read two float32 values from slave 1 → FC `3`, Address `0`, Quantity `4`, Type `F32`, Order `CDAB`. Add a second poll for slave 2 (`+ Add poll`, change *Slave ID*) and start both with **Start all**.
+> Example: read two float32 values from slave 1 → *+ New*, Function 03, Address 0, Quantity 4, Display F32, Order CDAB. Add a second poll for slave 2 (*+ New*, change Slave ID) and start both with **Start all**; each shows its own `Tx / Err` counters.
 
 ## 6. Traffic tab
 Every frame sent (**TX**) and received (**RX**) in hex with millisecond timestamps. *Pause*, *Clear*, *Copy* (to clipboard). Useful for comparing with the device manual.
 
 ## 7. Workspaces (two separate files)
-**Connect/Poll workspace** (Connect tab → *Save workspace… / Load workspace…*) stores the connection settings **all polls** (name, slave ID, FC, address, quantity, scan time, type, order) and the Write panel form. File: `*.mbws.json`.
+**Connect/Poll workspace** (Connect tab → *Save workspace… / Load workspace…*) stores the connection settings **all polls** (name, slave ID, FC, address, quantity, scan rate, timeout, retries, type, order) and the Write dialog form. File: `*.mbws.json`.
 
 **Lua workspace** (Script tab → *Save Lua workspace… / Load…*) stores everything about scripting: the script open in the editor, **all saved scripts** and the **remembered values of script dialogs** (`ui.form`) and the settings of the **Connection panel**. File: `*.mblua.json`. *Reset settings* forgets the remembered dialog values.
 

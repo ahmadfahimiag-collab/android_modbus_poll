@@ -39,7 +39,8 @@ data class Settings(val cfg: SerialCfg, val timeout: Int, val retries: Int, val 
 data class ConnForm(val baud: String = "9600", val data: String = "8", val parity: String = "N", val stop: String = "1",
                     val timeout: String = "1000", val retries: String = "1", val delay: String = "5", val rts: Boolean = false)
 data class PollForm(val unit: String = "1", val fc: String = "3 - Holding regs", val addr: String = "0", val qty: String = "10",
-                    val interval: String = "1000", val base1: Boolean = false, val type: String = "U16", val order: String = "ABCD")
+                    val interval: String = "1000", val base1: Boolean = false, val type: String = "U16", val order: String = "ABCD",
+                    val timeout: String = "1000", val retries: String = "0")
 const val SAMPLE_SCRIPT = """-- The Lua environment has its own connection (separate from the Connect/Poll tabs). See README.md
 mb.connect{ baud = 9600, format = "8N1", id = 1 }
 local v = mb.read("h", 0, 2)          -- uses the selected ID (1)
@@ -48,13 +49,15 @@ mb.disconnect()
 """
 
 data class PollItem(val id: Int, val name: String, val form: PollForm)
-data class WriteForm(val unit: String = "1", val fc: String = "06 · single register", val addr: String = "0", val values: String = "",
-                     val type: String = "U16", val order: String = "ABCD", val base1: Boolean = false)
-val WRITE_FCS = listOf("05 · single coil", "06 · single register", "15 · multiple coils", "16 · multiple registers")
+data class WriteForm(val unit: String = "1", val fc: String = "06 · Write single register", val addr: String = "0", val values: String = "",
+                     val type: String = "U16", val order: String = "ABCD", val base1: Boolean = false,
+                     val timeout: String = "1000", val closeOnOk: Boolean = false)
+val WRITE_FCS = listOf("05 · Write single coil", "06 · Write single register", "15 · Write multiple coils", "16 · Write multiple registers")
 
 fun PollForm.toDef() = PollDef(
     unit.toIntOrNull() ?: 1, fc.first().digitToInt(), ((addr.toIntOrNull() ?: 0) - (if (base1) 1 else 0)).coerceAtLeast(0),
-    qty.toIntOrNull() ?: 10, (interval.toLongOrNull() ?: 1000L).coerceAtLeast(20L), DType.valueOf(type), Order.valueOf(order))
+    qty.toIntOrNull() ?: 10, (interval.toLongOrNull() ?: 1000L).coerceAtLeast(20L), DType.valueOf(type), Order.valueOf(order),
+    timeout.trim().toIntOrNull()?.coerceAtLeast(50) ?: 1000, retries.trim().toIntOrNull()?.coerceIn(0, 5) ?: 0)
 
 data class AskReq(val prompt: String, val default: String, val result: CompletableDeferred<String?>)
 
@@ -81,6 +84,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
     val luaEnv = LuaEnv(this) { scriptEnv.value = it }
     var conn by mutableStateOf(ConnForm())
     var writeForm by mutableStateOf(WriteForm())
+    var writeOpen by mutableStateOf(false)
     val writeNote = MutableStateFlow("")
     var scriptCode by mutableStateOf(SAMPLE_SCRIPT)
     var scriptName by mutableStateOf("script.lua")
@@ -227,6 +231,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
         e.start(def)
     }
 
+    /** "OK" in the Setup dialog: store the definition and restart the poll if it is running. */
+    fun applySetup(id: Int, name: String, form: PollForm) {
+        updatePoll(id) { p -> p.copy(name = name.ifBlank { p.name }, form = form) }
+        if (pollRunning[id] == true) startPoll(id)
+    }
+
+    fun resetPoll(id: Int) { val e = engines[id]; if (e != null) e.resetCounters() else pollStates[id] = PollState() }
+
+    fun openWrite(prefill: WriteForm?) {
+        if (prefill != null) writeForm = prefill
+        writeNote.value = ""
+        writeOpen = true
+    }
+
     fun stopPoll(id: Int) { engines.remove(id)?.stop(); engineJobs.remove(id)?.cancel(); pollRunning[id] = false }
     fun startAllPolls() { pollItems.toList().forEach { startPoll(it.id) } }
     fun stopAllPolls() { engines.keys.toList().forEach { stopPoll(it) } }
@@ -250,7 +268,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
 
     private fun bit(s: String) = s == "1" || s.equals("true", true) || s.equals("on", true)
 
-    /** Write panel: FC05 / FC06 / FC15 / FC16 to any slave ID and address (unit 0 = broadcast). */
+    /** Write dialog: FC05 / FC06 / FC15 / FC16 to any slave ID and address (slave 0 = broadcast). A single register can use FC16. */
     fun writeNow(f: WriteForm) {
         val m = master ?: run { writeNote.value = "✗ not connected - use the Connect tab first"; return }
         viewModelScope.launch {
@@ -261,22 +279,28 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
                 val fc = f.fc.take(2).toInt()
                 val addr = f.addr.trim().toInt() - (if (f.base1) 1 else 0)
                 require(addr in 0..65535) { "address out of range" }
+                val tmo = f.timeout.trim().toIntOrNull()?.coerceAtLeast(50)
                 val t = DType.parse(f.type); val o = Order.parse(f.order)
                 val toks = if (t == DType.STR && (fc == 6 || fc == 16)) listOf(f.values) else f.values.split(Regex("[,;\\s]+")).filter { it.isNotEmpty() }
                 require(toks.isNotEmpty()) { "enter a value" }
                 val msg = when (fc) {
-                    5 -> { m.writeCoil(unit, addr, bit(toks[0])); "FC05 coil $addr" }
-                    15 -> { m.writeCoils(unit, addr, toks.map { bit(it) }); "FC15 ${toks.size} coils from $addr" }
+                    5 -> {
+                        require(toks.size == 1) { "FC05 writes one coil - use FC15 for several" }
+                        m.writeCoil(unit, addr, bit(toks[0]), tmo); "FC05 coil $addr"
+                    }
+                    15 -> { m.writeCoils(unit, addr, toks.map { bit(it) }, tmo); "FC15 ${toks.size} coils from $addr" }
                     6 -> {
+                        require(toks.size == 1) { "FC06 writes one register - use FC16 for several" }
                         val r = Codec.encode(listOf<Any>(toks[0]), t, o)
                         require(r.size == 1) { "this type needs ${r.size} registers - use FC16" }
-                        m.writeReg(unit, addr, r[0]); "FC06 register $addr"
+                        m.writeReg(unit, addr, r[0], tmo); "FC06 register $addr"
                     }
-                    16 -> { val r = Codec.encode(toks, t, o); m.writeRegs(unit, addr, r); "FC16 ${r.size} registers from $addr" }
+                    16 -> { val r = Codec.encode(toks, t, o); m.writeRegs(unit, addr, r, tmo); "FC16 ${r.size} register(s) from $addr" }
                     else -> throw IllegalArgumentException("function must be 05, 06, 15 or 16")
                 }
-                writeNote.value = "✓ $msg (slave $unit)"
-            } catch (e: ModbusException) { writeNote.value = "✗ ${e.kind}: ${e.message}" }
+                writeNote.value = "✓ Response ok - $msg (slave $unit)"
+                if (f.closeOnOk) writeOpen = false
+            } catch (e: ModbusException) { writeNote.value = "✗ ${e.message}" }
             catch (e: Exception) { writeNote.value = "✗ ${e.message}" }
         }
     }
@@ -318,12 +342,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
         pollItems.forEach { it ->
             val p = it.form
             arr.put(JSONObject().put("name", it.name).put("unit", p.unit).put("fc", p.fc).put("addr", p.addr).put("qty", p.qty)
-                .put("interval", p.interval).put("base1", p.base1).put("type", p.type).put("order", p.order))
+                .put("interval", p.interval).put("base1", p.base1).put("type", p.type).put("order", p.order)
+                .put("timeout", p.timeout).put("retries", p.retries))
         }
         o.put("polls", arr)
         val w = writeForm
         o.put("write", JSONObject().put("unit", w.unit).put("fc", w.fc).put("addr", w.addr).put("values", w.values)
-            .put("type", w.type).put("order", w.order).put("base1", w.base1))
+            .put("type", w.type).put("order", w.order).put("base1", w.base1)
+            .put("timeout", w.timeout).put("closeOnOk", w.closeOnOk))
         return o.toString(2)
     }
 
@@ -339,7 +365,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
         stopAllPolls()
         fun pf(p: JSONObject, d: PollForm) = PollForm(p.optString("unit", d.unit), p.optString("fc", d.fc), p.optString("addr", d.addr),
             p.optString("qty", d.qty), p.optString("interval", d.interval), p.optBoolean("base1", d.base1),
-            p.optString("type", d.type), p.optString("order", d.order))
+            p.optString("type", d.type), p.optString("order", d.order),
+            p.optString("timeout", d.timeout), p.optString("retries", d.retries))
         val loaded = mutableListOf<PollItem>()
         val arr = o.optJSONArray("polls")
         if (arr != null) {
@@ -357,7 +384,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app), UsbBu
         o.optJSONObject("write")?.let { w ->
             val d = writeForm
             writeForm = WriteForm(w.optString("unit", d.unit), w.optString("fc", d.fc), w.optString("addr", d.addr),
-                w.optString("values", d.values), w.optString("type", d.type), w.optString("order", d.order), w.optBoolean("base1", d.base1))
+                w.optString("values", d.values), w.optString("type", d.type), w.optString("order", d.order), w.optBoolean("base1", d.base1),
+                w.optString("timeout", d.timeout), w.optBoolean("closeOnOk", d.closeOnOk))
         }
         loadGen++
     }
